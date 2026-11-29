@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Usage: http-call <METHOD> <URL> [JSON_BODY]
+# Thin curl wrapper for cron jobs: fails on HTTP errors, sends JSON when a body is given,
+# and trims long responses. Timeout from HTTP_TIMEOUT (seconds, default 120).
+set -uo pipefail
+
+method="${1:?usage: http-call <METHOD> <URL> [JSON_BODY]}"
+url="${2:?usage: http-call <METHOD> <URL> [JSON_BODY]}"
+body="${3:-}"
+
+args=(-fsS -m "${HTTP_TIMEOUT:-120}" -X "$method")
+[ -n "$body" ] && args+=(-H 'Content-Type: application/json' -d "$body")
+
+out=$(curl "${args[@]}" "$url" 2>&1)
+rc=$?
+printf '%s %s -> %s\n' "$method" "$url" "${out:0:${HTTP_MAX_OUTPUT:-500}}"
+exit $rc

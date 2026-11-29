@@ -1,10 +1,13 @@
+# Generic cron runner: BusyBox crond plus a few helpers. All schedules and job scripts
+# come from the mounted config directory (default /config), so the image knows nothing
+# about what it runs.
 FROM alpine:3.20
 
-RUN apk add --no-cache bash curl jq tzdata
+RUN apk add --no-cache bash ca-certificates curl jq tzdata
 
-COPY jobs/ /opt/jobs/
-RUN chmod +x /opt/jobs/*.sh
+COPY bin/ /usr/local/bin/
+RUN chmod +x /usr/local/bin/*
 
-# docker/cron/crontab is bind-mounted at /opt/crontab and copied in on start (crond wants it
-# root-owned), so schedule edits only need `docker compose restart cron`.
-CMD ["sh", "-c", "cp /opt/crontab /etc/crontabs/root && chmod 600 /etc/crontabs/root && exec crond -f -l 8"]
+ENV CRON_CONFIG_DIR=/config
+
+ENTRYPOINT ["/usr/local/bin/cron-entrypoint"]

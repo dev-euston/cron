@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Usage (in a crontab): run-job <name> <command> [args...]
+# Loads the container environment, runs the command, and writes timestamped output plus
+# the exit code to the container log (docker logs), so crontab lines need no redirects.
+set -uo pipefail
+
+[ -f /etc/cron.env ] && . /etc/cron.env
+
+name="${1:?usage: run-job <name> <command> [args...]}"
+shift
+
+log() { printf '%s [%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$name" "$*"; }
+
+{
+  start=$(date +%s)
+  "$@" 2>&1 | while IFS= read -r line; do log "$line"; done
+  rc=${PIPESTATUS[0]}
+  log "exit=$rc ($(( $(date +%s) - start ))s)"
+} > /proc/1/fd/1 2>&1

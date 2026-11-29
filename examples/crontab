@@ -1,0 +1,14 @@
+# Example crontab for the cron image. Mount a directory containing a `crontab`
+# (and any job scripts) at /config.
+#
+# Each line: <schedule> /usr/local/bin/run-job <name> <command> [args...]
+# run-job loads the container env and logs output + exit code to `docker logs`.
+
+# Call an HTTP endpoint every 5 minutes
+*/5 * * * * /usr/local/bin/run-job ping http-call GET http://example:8080/health
+
+# POST JSON every hour
+0 * * * * /usr/local/bin/run-job report http-call POST http://example:8080/api/report '{"source":"cron"}'
+
+# Run a script from the mounted config dir every day at 03:00
+0 3 * * * /usr/local/bin/run-job nightly bash /config/jobs/nightly.sh

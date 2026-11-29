@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Install the mounted crontab and run crond in the foreground.
+set -euo pipefail
+
+CONFIG_DIR="${CRON_CONFIG_DIR:-/config}"
+CRONTAB="${CRONTAB:-$CONFIG_DIR/crontab}"
+
+if [ ! -f "$CRONTAB" ]; then
+  echo "[cron] no crontab at $CRONTAB — mount a config dir at $CONFIG_DIR (see examples/)" >&2
+  exit 1
+fi
+
+# crond may start jobs with a minimal environment, so snapshot the container env
+# for run-job to load. Skip variables that are per-process or would confuse jobs.
+export -p | grep -vE '^declare -x (HOME|HOSTNAME|OLDPWD|PWD|SHLVL|_)=' > /etc/cron.env
+chmod 600 /etc/cron.env
+
+# crond requires a root-owned crontab, so copy rather than use the mount directly.
+cp "$CRONTAB" /etc/crontabs/root
+chmod 600 /etc/crontabs/root
+
+echo "[cron] loaded $CRONTAB:"
+grep -vE '^\s*(#|$)' /etc/crontabs/root | sed 's/^/[cron]   /'
+
+exec crond -f -l "${CRON_LOG_LEVEL:-8}"
