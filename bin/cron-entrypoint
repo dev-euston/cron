@@ -15,11 +15,13 @@ fi
 export -p | grep -vE '^declare -x (HOME|HOSTNAME|OLDPWD|PWD|SHLVL|_)=' > /etc/cron.env
 chmod 600 /etc/cron.env
 
-# crond requires a root-owned crontab, so copy rather than use the mount directly.
-cp "$CRONTAB" /etc/crontabs/root
-chmod 600 /etc/crontabs/root
+# crond requires a root-owned crontab, so validate and install a copy rather than use the
+# mount directly. An invalid crontab at start is a hard failure.
+cron-reload || exit 1
 
-echo "[cron] loaded $CRONTAB:"
-grep -vE '^\s*(#|$)' /etc/crontabs/root | sed 's/^/[cron]   /'
+# Pick up later edits to the mounted crontab without a restart (CRON_WATCH=0 disables).
+if [ "${CRON_WATCH:-1}" = 1 ]; then
+  cron-watch &
+fi
 
 exec crond -f -l "${CRON_LOG_LEVEL:-8}"

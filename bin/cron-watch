@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Usage: cron-watch
+# Poll the mounted crontab and run cron-reload when its content changes. Polls instead of
+# using inotify because file events are unreliable across Docker Desktop bind mounts.
+# CRON_WATCH_INTERVAL: seconds between checks (default 5).
+set -uo pipefail
+
+CONFIG_DIR="${CRON_CONFIG_DIR:-/config}"
+CRONTAB="${CRONTAB:-$CONFIG_DIR/crontab}"
+interval="${CRON_WATCH_INTERVAL:-5}"
+
+fingerprint() { sha256sum < "$CRONTAB" 2>/dev/null | cut -d' ' -f1; }
+
+last=$(fingerprint)
+echo "[cron] watching $CRONTAB for changes every ${interval}s"
+
+while sleep "$interval"; do
+  cur=$(fingerprint)
+  # Missing (mid-rename) or unchanged: nothing to do.
+  [ -z "$cur" ] || [ "$cur" = "$last" ] && continue
+  # Wait out a write in progress: only act on content that is stable for a second.
+  sleep 1
+  [ "$(fingerprint)" = "$cur" ] || continue
+  last="$cur"
+  echo "[cron] $CRONTAB changed, reloading"
+  cron-reload || echo "[cron] reload failed; keeping the previous crontab" >&2
+done

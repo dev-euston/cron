@@ -1,0 +1,112 @@
+#!/usr/bin/env bash
+# Usage: cron-reload [--check]
+# Validate the mounted crontab and, if it is valid, install it for crond. An invalid
+# crontab is rejected and the previously installed one keeps running. With --check, only
+# validate. Optionally writes a JSON status file (CRON_STATUS_FILE) for whatever manages
+# the crontab to read back.
+#
+# Exit codes: 0 valid (and installed unless --check), 1 invalid or unreadable, 2 usage.
+set -uo pipefail
+
+CONFIG_DIR="${CRON_CONFIG_DIR:-/config}"
+CRONTAB="${CRONTAB:-$CONFIG_DIR/crontab}"
+TARGET="${CRON_INSTALL_PATH:-/etc/crontabs/root}"
+STATUS_FILE="${CRON_STATUS_FILE:-}"
+
+check_only=0
+case "${1:-}" in
+  "") ;;
+  --check) check_only=1 ;;
+  *) echo "usage: cron-reload [--check]" >&2; exit 2 ;;
+esac
+
+log() { printf '[cron] %s\n' "$*"; }
+
+sum=""
+jobs=0
+errors=()
+
+# Valid lines: blank, comment, NAME=value, @special <command>, or 5 schedule fields <command>.
+# This catches malformed lines that crond would silently ignore; it does not range-check values.
+validate() {
+  if [ ! -f "$CRONTAB" ]; then
+    errors+=("no crontab at $CRONTAB")
+    return
+  fi
+  local n=0 line f1 f2 f3 f4 f5 rest
+  while IFS= read -r line || [ -n "$line" ]; do
+    n=$((n + 1))
+    if [[ "$line" == *$'\r'* ]]; then
+      errors+=("line $n: CRLF line ending (save the file with LF endings)")
+      continue
+    fi
+    line="${line#"${line%%[![:space:]]*}"}"
+    case "$line" in ''|'#'*) continue ;; esac
+    if [[ "$line" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then
+      continue
+    elif [[ "$line" =~ ^@(reboot|yearly|annually|monthly|weekly|daily|midnight|hourly)[[:space:]]+[^[:space:]] ]]; then
+      jobs=$((jobs + 1))
+    else
+      read -r f1 f2 f3 f4 f5 rest <<<"$line"
+      local ok=1 f
+      for f in "$f1" "$f2" "$f3" "$f4" "$f5"; do
+        [[ "$f" =~ ^[-0-9A-Za-z*/,?]+$ ]] || ok=0
+      done
+      if [ "$ok" = 1 ] && [ -n "$rest" ]; then
+        jobs=$((jobs + 1))
+      else
+        errors+=("line $n: expected '<5 schedule fields> <command>': ${line:0:80}")
+      fi
+    fi
+  done < "$CRONTAB"
+}
+
+write_status() { # <ok: true|false> <error text or empty>
+  [ -n "$STATUS_FILE" ] || return 0
+  local applied="" tmp="$STATUS_FILE.tmp.$$"
+  if [ "$1" = true ]; then
+    applied="$sum"
+  elif [ -f "$STATUS_FILE" ]; then
+    applied=$(jq -r '.appliedChecksum // ""' "$STATUS_FILE" 2>/dev/null || true)
+  fi
+  if jq -n --argjson ok "$1" --arg err "$2" --arg sum "$sum" --arg applied "$applied" \
+        --argjson jobs "$jobs" --arg at "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" \
+        '{ok: $ok, error: (if $err == "" then null else $err end), checksum: $sum,
+          appliedChecksum: (if $applied == "" then null else $applied end),
+          jobs: $jobs, checkedAt: $at}' > "$tmp" 2>/dev/null && mv "$tmp" "$STATUS_FILE" 2>/dev/null; then
+    :
+  else
+    rm -f "$tmp"
+    log "warning: could not write status file $STATUS_FILE" >&2
+  fi
+}
+
+[ -f "$CRONTAB" ] && sum=$(sha256sum < "$CRONTAB" | cut -d' ' -f1)
+validate
+
+if [ "${#errors[@]}" -gt 0 ]; then
+  msg=$(printf '%s; ' "${errors[@]}"); msg="${msg%; }"
+  log "rejected $CRONTAB: $msg" >&2
+  [ "$check_only" = 1 ] || write_status false "$msg"
+  exit 1
+fi
+
+if [ "$check_only" = 1 ]; then
+  log "$CRONTAB is valid ($jobs job(s))"
+  exit 0
+fi
+
+# Install atomically (temp file, then rename). crond rescans /etc/crontabs when the
+# directory changes, which a rename triggers; an in-place write would not.
+tmp="${TARGET%/*}.new.$$"
+if ! { cp "$CRONTAB" "$tmp" && chmod 600 "$tmp" && mv "$tmp" "$TARGET"; }; then
+  rm -f "$tmp"
+  log "failed to install $CRONTAB to $TARGET" >&2
+  write_status false "failed to install crontab"
+  exit 1
+fi
+
+log "loaded $CRONTAB ($jobs job(s)):"
+grep -vE '^\s*(#|$)' "$TARGET" | sed 's/^/[cron]   /'
+write_status true ""
+exit 0
