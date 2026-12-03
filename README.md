@@ -63,11 +63,18 @@ The crontab mount can now be read-write for whatever edits it; the cron containe
 | `CRON_WATCH` | `1` | Set to `0` to disable the crontab watcher |
 | `CRON_WATCH_INTERVAL` | `5` | Seconds between crontab change checks |
 | `CRON_STATUS_FILE` | unset | If set, `cron-reload` writes a JSON status file here |
+| `NOTIFY_URL` | unset | If set, `run-job` POSTs `{"level","text"}` JSON here when a job fails or recovers (see below) |
+| `NOTIFY_REPEAT` | `3600` | Seconds between repeat "still failing" alerts for the same job |
+| `NOTIFY_STATE_DIR` | `/tmp/run-job-state` | Per-job failure state; lost on container restart |
 | `HTTP_TIMEOUT` | `120` | `http-call` timeout in seconds |
 | `HTTP_MAX_OUTPUT` | `500` | Characters of the response `http-call` prints |
 | `TZ` | UTC | Time zone the schedule runs in |
 
 All other container env vars are passed through to jobs.
+
+## Failure alerts
+
+With `NOTIFY_URL` set, `run-job` sends a message (`level` is `error` or `success`, plus `text` with the last output lines) on the first failure of a job, again every `NOTIFY_REPEAT` seconds while it keeps failing, and once when it works again. Jobs that run every minute therefore cannot flood the channel. Delivery is best effort with a 10 s timeout and never changes how the job runs. The endpoint is anything that accepts that JSON, such as a chat bridge.
 
 ## Usage with Compose
 

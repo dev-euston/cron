@@ -2,6 +2,12 @@
 # Usage (in a crontab): run-job <name> <command> [args...]
 # Loads the container environment, runs the command, and writes timestamped output plus
 # the exit code to the container log (docker logs), so crontab lines need no redirects.
+#
+# Optional failure alerts: if NOTIFY_URL is set, a non-zero exit POSTs {"level","text"} JSON to
+# it (best effort, never changes the job's exit code). To avoid spam from jobs that run every
+# minute, it alerts on the first failure, repeats at most every NOTIFY_REPEAT seconds (default
+# 3600) while the job keeps failing, and posts a "recovered" message when it succeeds again.
+# The state is kept in NOTIFY_STATE_DIR (default /tmp/run-job-state), so a restart resets it.
 set -uo pipefail
 
 [ -f /etc/cron.env ] && . /etc/cron.env
@@ -11,9 +17,50 @@ shift
 
 log() { printf '%s [%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$name" "$*"; }
 
+notify() { # level text
+  [ -n "${NOTIFY_URL:-}" ] || return 0
+  jq -n --arg level "$1" --arg text "$2" '{level: $level, text: $text}' 2>/dev/null \
+    | curl -sS -m 10 -o /dev/null -X POST -H 'Content-Type: application/json' --data @- \
+        "$NOTIFY_URL" >/dev/null 2>&1 || true
+}
+
+# Called with the job's exit code and duration; keeps per-job failure state.
+alert() { # rc seconds output-file
+  local rc=$1 secs=$2 out=$3 now state since last
+  [ -n "${NOTIFY_URL:-}" ] || return 0
+  now=$(date +%s)
+  state="${NOTIFY_STATE_DIR:-/tmp/run-job-state}/$(printf '%s' "$name" | tr -c 'A-Za-z0-9._-' '_')"
+  mkdir -p "$(dirname "$state")" 2>/dev/null
+  if [ "$rc" -eq 0 ]; then
+    if [ -f "$state" ]; then
+      read -r since last < "$state"
+      rm -f "$state"
+      notify success "cron job \`$name\` recovered after $(( (now - since) / 60 ))m"
+    fi
+    return 0
+  fi
+  if [ -f "$state" ]; then
+    read -r since last < "$state"
+    [ $(( now - last )) -ge "${NOTIFY_REPEAT:-3600}" ] || return 0
+    printf '%s %s\n' "$since" "$now" > "$state"
+    notify error "cron job \`$name\` is still failing (since $(( (now - since) / 60 ))m, exit $rc)"$'\n'"\`\`\`$(tail -n 3 "$out" | cut -c1-300)\`\`\`"
+  else
+    printf '%s %s\n' "$now" "$now" > "$state"
+    notify error "cron job \`$name\` failed (exit $rc, ${secs}s)"$'\n'"\`\`\`$(tail -n 3 "$out" | cut -c1-300)\`\`\`"
+  fi
+}
+
+out=$(mktemp)
+trap 'rm -f "$out"' EXIT
+
 {
   start=$(date +%s)
-  "$@" 2>&1 | while IFS= read -r line; do log "$line"; done
+  "$@" 2>&1 | tee "$out" | while IFS= read -r line; do log "$line"; done
   rc=${PIPESTATUS[0]}
-  log "exit=$rc ($(( $(date +%s) - start ))s)"
+  secs=$(( $(date +%s) - start ))
+  log "exit=$rc (${secs}s)"
 } > /proc/1/fd/1 2>&1
+
+# The block above runs in the same shell (no subshell), so rc/secs are set here.
+alert "${rc:-1}" "${secs:-0}" "$out"
+exit 0
