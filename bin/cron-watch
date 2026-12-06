@@ -11,10 +11,38 @@ interval="${CRON_WATCH_INTERVAL:-5}"
 
 fingerprint() { sha256sum < "$CRONTAB" 2>/dev/null | cut -d' ' -f1; }
 
+# Ad-hoc runs: a writer drops $CRON_TRIGGER_DIR/<id>.run containing a job label. The command is
+# looked up in the crontab (never taken from the trigger file), so a trigger can only run what the
+# schedule already defines, enabled or not. Files present at start are ignored (no replay).
+TRIGGER_DIR="${CRON_TRIGGER_DIR:-$CONFIG_DIR/.triggers}"
+seen=$(mktemp)
+ls "$TRIGGER_DIR" 2>/dev/null > "$seen" || true
+
+run_triggers() {
+  local f name label cmd
+  for f in "$TRIGGER_DIR"/*.run; do
+    [ -f "$f" ] || continue
+    name=$(basename "$f")
+    grep -qxF "$name" "$seen" && continue
+    echo "$name" >> "$seen"
+    label=$(head -n 1 "$f" | head -c 200 | tr -d '\r')
+    # Line: [#disabled# ]<5 schedule fields> /usr/local/bin/run-job <label> <command...>
+    cmd=$(sed 's/^#disabled# //' "$CRONTAB" 2>/dev/null | awk -v l="$label" \
+      '$1 !~ /^#/ && $6 == "/usr/local/bin/run-job" && $7 == l { $1=$2=$3=$4=$5=""; sub(/^ +/, ""); print; exit }')
+    if [ -z "$label" ] || [ -z "$cmd" ]; then
+      echo "[cron] trigger $name: no job labelled '$label'" >&2
+      continue
+    fi
+    echo "[cron] trigger $name: running '$label' now"
+    sh -c "$cmd" > /dev/null 2>&1 &
+  done
+}
+
 last=$(fingerprint)
 echo "[cron] watching $CRONTAB for changes every ${interval}s"
 
 while sleep "$interval"; do
+  run_triggers
   cur=$(fingerprint)
   # Missing (mid-rename) or unchanged: nothing to do.
   [ -z "$cur" ] || [ "$cur" = "$last" ] && continue

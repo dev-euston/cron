@@ -28,6 +28,8 @@ On start, the crontab is validated and copied into `/etc/crontabs/root`, because
 
 Edits to the mounted crontab are picked up without a restart. `cron-watch` polls the file every few seconds (polling, because inotify is unreliable across Docker Desktop bind mounts). When the content changes it runs `cron-reload`, which validates the file and installs it atomically. crond runs the new schedule within a minute.
 
+**Ad-hoc runs.** A writer can drop `$CRON_TRIGGER_DIR/<id>.run` (default `/config/.triggers/`) containing a job label; `cron-watch` then runs that job's crontab line now (enabled or not) through `run-job`. The command comes from the crontab, never from the trigger file. Files present at start are ignored.
+
 - **Invalid edits are rejected.** The previous crontab keeps running and the error is logged. Checks cover blank/comment lines, `NAME=value` lines, `@daily`-style lines and five-field lines with a command, plus CRLF line endings. Values are not range-checked.
 - **Manual reload or dry run:** `docker compose exec cron cron-reload` (or `cron-reload --check` to validate only).
 - **Write the crontab atomically** (write a temp file in the same directory, then rename), so the watcher never reads a half-written file. The watcher also waits for the content to be stable for a second before acting.
@@ -62,6 +64,7 @@ The crontab mount can now be read-write for whatever edits it; the cron containe
 | `CRON_LOG_LEVEL` | `8` | crond log level (0 = most verbose) |
 | `CRON_WATCH` | `1` | Set to `0` to disable the crontab watcher |
 | `CRON_WATCH_INTERVAL` | `5` | Seconds between crontab change checks |
+| `CRON_TRIGGER_DIR` | `$CRON_CONFIG_DIR/.triggers` | Directory polled for `*.run` ad-hoc trigger files |
 | `CRON_STATUS_FILE` | unset | If set, `cron-reload` writes a JSON status file here |
 | `NOTIFY_URL` | unset | If set, `run-job` POSTs `{"level","text"}` JSON here when a job fails or recovers (see below) |
 | `NOTIFY_REPEAT` | `3600` | Seconds between repeat "still failing" alerts for the same job |
